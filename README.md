@@ -80,8 +80,8 @@ cache and the dataset stay local.
 ```sh
 task mirror:check      # SDE build in data/ vs the latest CCP published
 task mirror            # build or refresh data/ (incremental after the first run)
-task                   # build linux/amd64 and push :latest
-task TAG=sde-3698585   # same, plus an extra tag
+task                   # build linux/amd64, push :latest and :<commit>-<pack>
+task TAG=v1.2.0        # same, with another tag instead of <commit>-<pack>
 task build             # build only, no push
 task test              # vet + unit tests with the race detector
 task mirror:sample     # small pack in data-sample/ for development
@@ -108,13 +108,28 @@ system libwebp when one is installed, and output would then depend on
 its version; the Taskfile and the Dockerfile always set the tag, and
 `eve-mirror` refuses to run without it.
 
+The default tag is the first 12 characters of the commit SHA and of the
+pack's sha256 (from `data/manifest.json`), for example
+`97bb088638cd-6d93100cda8e`. Both are needed: the pack is not in git, so a
+`task mirror` changes the image without a new commit, and a tag must
+never point at two different images. With the default tag, `task` refuses
+to build when `cmd/`, `internal/`, the Go module files or the Dockerfile
+have uncommitted changes.
+
+The cluster runs the image through Flux: the tag is pinned in
+`clusters/ore/dedo1911/eve-image-server.yaml` of
+[dedo1911/kube](https://github.com/dedo1911/kube), and pushing that
+change to `main` deploys it. `task` prints the tag to use.
+
 Typical refresh after an EVE patch:
 
 ```sh
 task mirror:check
 task mirror
-task TAG=sde-<build>
+task
 ```
+
+then set the printed tag in the kube repo and push.
 
 ## Configuration
 

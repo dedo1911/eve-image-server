@@ -3,7 +3,15 @@ version: '3'
 
 vars:
   IMAGE: '{{.IMAGE | default "git.dedo1911.xyz/vip/eve-image-server"}}'
-  TAG: '{{.TAG | default "latest"}}'
+  # The kube repo pins images to immutable tags, so the default tag names
+  # both inputs of the image: the commit and the pack. The pack is not in
+  # git, and a "task mirror" changes the image without a new commit.
+  GIT_SHA:
+    sh: git rev-parse --short=12 HEAD 2>/dev/null || echo nogit
+  PACK_SHA:
+    sh: jq -r '.pack_sha256[:12] // "nopack"' data/manifest.json 2>/dev/null || echo nopack
+  DEFAULT_TAG: '{{.GIT_SHA}}-{{.PACK_SHA}}'
+  TAG: '{{.TAG | default .DEFAULT_TAG}}'
   # Container engine: set ENGINE=podman (or docker) in the environment to
   # choose; otherwise docker if present, else podman.
   ENGINE:
@@ -18,8 +26,6 @@ vars:
         echo "neither docker nor podman found in PATH" >&2
         exit 1
       fi
-  VERSION:
-    sh: git describe --tags --always --dirty 2>/dev/null || echo dev
   # A handful of types covering every variation: icons, a render,
   # blueprint originals and copies, a relic, a reaction formula.
   SAMPLE_TYPES: '34,35,587,670,11568,16868,22456,30752,33328'
@@ -34,12 +40,17 @@ env:
 
 tasks:
   default:
-    desc: Build the linux/amd64 image and push it to the registry (override the tag with TAG=...)
+    desc: Build the linux/amd64 image and push :latest and :<commit>-<pack> (override the tag with TAG=...)
     silent: true
+    preconditions:
+      # The default tag claims "this commit": the build inputs must match it.
+      - sh: '[ "{{.TAG}}" != "{{.DEFAULT_TAG}}" ] || [ -z "$(git status --porcelain -- cmd internal go.mod go.sum Dockerfile .dockerignore)" ]'
+        msg: 'uncommitted changes in the build inputs: commit them first, or pass TAG=...'
     cmds:
       - task: build
       - '{{.ENGINE}} push {{.IMAGE}}:latest'
       - '{{.ENGINE}} push {{.IMAGE}}:{{.TAG}}'
+      - 'echo "pushed {{.IMAGE}}:{{.TAG}}: put this tag in clusters/ore/dedo1911/eve-image-server.yaml of the kube repo"'
 
   build:
     desc: Build the linux/amd64 image locally, without pushing
@@ -47,7 +58,7 @@ tasks:
       - sh: test -s data/images.pack && test -s data/manifest.json
         msg: 'data/images.pack is missing: run "task mirror" first'
     cmds:
-      - '{{.ENGINE}} build --platform linux/amd64 --build-arg VERSION={{.VERSION}} -t {{.IMAGE}}:latest .'
+      - '{{.ENGINE}} build --platform linux/amd64 --build-arg VERSION={{.TAG}} -t {{.IMAGE}}:latest .'
       - '{{.ENGINE}} tag {{.IMAGE}}:latest {{.IMAGE}}:{{.TAG}}'
 
   mirror:
