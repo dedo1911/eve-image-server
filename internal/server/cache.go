@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -39,12 +40,24 @@ func (it *item) stale(now time.Time) bool {
 	return !it.derived && it.status == 200 && now.Sub(it.fetchedAt) > it.maxAge
 }
 
+// weigh counts the capacity of the body, not its length: the memory kept
+// alive is the whole allocation.
 func weigh(key string, it *item) uint32 {
-	n := len(key) + len(it.body) + len(it.contentType) + len(it.etag) + len(it.upstreamETag) + 160
+	n := len(key) + cap(it.body) + len(it.contentType) + len(it.etag) + len(it.upstreamETag) + 160
 	if n > 1<<32-1 {
 		return 1<<32 - 1
 	}
 	return uint32(n)
+}
+
+// compact returns b in an allocation of its own size. Encoders and
+// io.ReadAll leave spare capacity behind (a downscale reserves the size of
+// its source), and a cached item would keep all of it alive.
+func compact(b []byte) []byte {
+	if cap(b)-len(b) <= len(b)/16 {
+		return b
+	}
+	return bytes.Clone(b)
 }
 
 // policy implements otter.ExpiryCalculator and otter.RefreshCalculator.
@@ -172,7 +185,7 @@ func (l *derivedLoader) Load(ctx context.Context, _ string) (*item, error) {
 	}
 	return &item{
 		status:      200,
-		body:        out,
+		body:        compact(out),
 		contentType: l.format.ContentType(),
 		etag:        s.meta[l.idx].derivedETag(l.size, l.format),
 		derived:     true,
@@ -201,7 +214,7 @@ func (l *convertLoader) Load(ctx context.Context, _ string) (*item, error) {
 	}
 	return &item{
 		status:      200,
-		body:        out,
+		body:        compact(out),
 		contentType: l.format.ContentType(),
 		etag:        convertedETag(l.src.etag, l.format),
 		derived:     true,
@@ -281,7 +294,7 @@ func (s *Server) newUpstreamItem(resp *upstream.Response) *item {
 	}
 	switch resp.Status {
 	case 200:
-		it.body = resp.Body
+		it.body = compact(resp.Body)
 		it.contentType = resp.ContentType
 		if it.contentType == "" {
 			it.contentType = "application/octet-stream"
@@ -289,7 +302,7 @@ func (s *Server) newUpstreamItem(resp *upstream.Response) *item {
 		it.etag = hashETag("u", resp.Body)
 		it.maxAge = s.clampMaxAge(resp.MaxAge)
 	case 400:
-		it.body = resp.Body
+		it.body = compact(resp.Body)
 		it.contentType = textPlain
 	}
 	return it

@@ -85,6 +85,15 @@ func run() error {
 	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: level}))
 	slog.SetDefault(log)
 
+	memLimit, memSource := config.SetMemoryLimit()
+	log.Info("memory limit", "go_limit_bytes", memLimit, "source", memSource, "cache_max_bytes", cacheBytes)
+	// The cache is live heap. Past half the limit the collector runs more
+	// and more often to stay under it.
+	if memSource != "" && cacheBytes > uint64(memLimit)/2 {
+		log.Warn("cache budget is more than half the Go memory limit: raise the container memory limit or lower CACHE_MAX_BYTES",
+			"go_limit_bytes", memLimit, "cache_max_bytes", cacheBytes)
+	}
+
 	start := time.Now()
 	p, err := pack.Open(*packPath)
 	if err != nil {

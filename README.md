@@ -145,7 +145,8 @@ Flags override environment variables.
 | `UPSTREAM_TIMEOUT` | `10s` | per upstream request, including the wait for a slot |
 | `UPSTREAM_MAX_CONCURRENCY` | `64` | upstream requests in flight |
 | `USER_AGENT` | `eve-image-server/<version>` | sent upstream |
-| `CACHE_MAX_BYTES` | `512MiB` | in-memory cache budget |
+| `CACHE_MAX_BYTES` | `512MiB` | in-memory cache budget; keep it under half the Go memory limit |
+| `GOMEMLIMIT` | 85% of the cgroup memory limit | Go runtime soft memory limit; `off` disables it |
 | `STALE_MAX` | `24h` | how long upstream answers are served when upstream fails |
 | `NEGATIVE_TTL` | `1h` | 404 caching, here and in `Cache-Control` |
 | `PACK_MAX_AGE` | `24h` | `Cache-Control` max-age for pack images |
@@ -180,9 +181,15 @@ and `/data`. Notes for the deployment:
   The pack is mapped, so the parts that get read sit in the page cache:
   that is charged to the pod's memory cgroup but is reclaimable. On top
   come `CACHE_MAX_BYTES` and about 12 MiB per concurrent WebP encode
-  (`TRANSFORM_CONCURRENCY`, which follows the CPU limit). With the current
-  250 MB pack, the default 512 MiB cache and 2 CPUs, a 1 GiB limit leaves
-  room.
+  (`TRANSFORM_CONCURRENCY`, which follows the CPU limit).
+- The Go garbage collector lets the heap grow to about twice the live
+  data. At startup the server sets the Go memory limit to 85% of the
+  cgroup limit, unless `GOMEMLIMIT` is set, so the collector runs more
+  often near the limit instead of crossing it. Keep `CACHE_MAX_BYTES`
+  under half of that Go limit; the server logs a warning when it is not.
+  For the default 512 MiB cache, set the pod limit to 1.5 GiB. A 1 GiB
+  limit without the Go limit was OOM-killed with 332 MiB in the cache
+  and the heap at 940 MiB.
 - Go sets GOMAXPROCS from the CPU limit.
 
 ## Numbers
