@@ -1,0 +1,6 @@
+# Image packs: built by task mirror, too large for git.
+/data/
+/data-sample/
+# Local binaries
+/eve-image-server
+/eve-mirror

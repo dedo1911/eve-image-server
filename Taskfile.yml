@@ -1,0 +1,82 @@
+# https://taskfile.dev
+version: '3'
+
+vars:
+  IMAGE: '{{.IMAGE | default "git.dedo1911.xyz/vip/eve-image-server"}}'
+  TAG: '{{.TAG | default "latest"}}'
+  # Container engine: set ENGINE=podman (or docker) in the environment to
+  # choose; otherwise docker if present, else podman.
+  ENGINE:
+    sh: |
+      if [ -n "$ENGINE" ]; then
+        echo "$ENGINE"
+      elif command -v docker >/dev/null 2>&1; then
+        echo docker
+      elif command -v podman >/dev/null 2>&1; then
+        echo podman
+      else
+        echo "neither docker nor podman found in PATH" >&2
+        exit 1
+      fi
+  VERSION:
+    sh: git describe --tags --always --dirty 2>/dev/null || echo dev
+  # A handful of types covering every variation: icons, a render,
+  # blueprint originals and copies, a relic, a reaction formula.
+  SAMPLE_TYPES: '34,35,587,670,11568,16868,22456,30752,33328'
+  SAMPLE_CORPORATIONS: '500001,1000125'
+  PACK:
+    sh: test -s data/images.pack && echo data/images.pack || echo data-sample/images.pack
+
+env:
+  # The WebP encoder must never pick up the system libwebp: the pack has to
+  # come out the same on every machine.
+  GOFLAGS: -tags=nodynamic
+
+tasks:
+  default:
+    desc: Build the linux/amd64 image and push it to the registry (override the tag with TAG=...)
+    silent: true
+    cmds:
+      - task: build
+      - '{{.ENGINE}} push {{.IMAGE}}:latest'
+      - '{{.ENGINE}} push {{.IMAGE}}:{{.TAG}}'
+
+  build:
+    desc: Build the linux/amd64 image locally, without pushing
+    preconditions:
+      - sh: test -s data/images.pack && test -s data/manifest.json
+        msg: 'data/images.pack is missing: run "task mirror" first'
+    cmds:
+      - '{{.ENGINE}} build --platform linux/amd64 --build-arg VERSION={{.VERSION}} -t {{.IMAGE}}:latest .'
+      - '{{.ENGINE}} tag {{.IMAGE}}:latest {{.IMAGE}}:{{.TAG}}'
+
+  mirror:
+    desc: Refresh data/ from images.evetech.net (incremental after the first run; extra flags after --)
+    cmds:
+      - go run ./cmd/eve-mirror -prev data -out data {{.CLI_ARGS}}
+
+  mirror:check:
+    desc: Compare the SDE build of data/ with the latest CCP publishes
+    cmds:
+      - go run ./cmd/eve-mirror -check -out data
+
+  mirror:sample:
+    desc: Build a small pack in data-sample/ for development and tests
+    cmds:
+      - go run ./cmd/eve-mirror -prev data-sample -out data-sample -types {{.SAMPLE_TYPES}} -corporations {{.SAMPLE_CORPORATIONS}} {{.CLI_ARGS}}
+
+  test:
+    desc: Run vet and the unit tests
+    cmds:
+      - go vet ./...
+      - go test -race ./...
+
+  run:
+    desc: Run the server locally on data/ (or data-sample/), with debug logs
+    cmds:
+      - go run ./cmd/eve-image-server -pack {{.PACK}} -log-level debug {{.CLI_ARGS}}
+
+  compare:
+    desc: Compare a running local server with images.evetech.net (LOCAL=http://localhost:8080)
+    cmds:
+      - ./scripts/compare.sh {{.CLI_ARGS}}
