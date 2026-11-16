@@ -278,24 +278,8 @@ func (s *Server) serveUpstream(w http.ResponseWriter, r *http.Request, req eveur
 		return source, send(w, r, http.StatusNotFound, headers{cacheControl: s.ccNeg}, nil)
 	}
 
-	cc := cacheControl(it.maxAge, "")
-	srcFmt := imaging.FormatOf(it.contentType)
-	if req.IsList() || srcFmt == pack.FormatUnknown || srcFmt == req.Format {
-		return source, send(w, r, http.StatusOK, headers{contentType: []string{it.contentType}, etag: []string{it.etag}, cacheControl: cc}, it.body)
-	}
-
-	// Upstream only has PNG and JPEG: re-encode in the format asked for.
-	etag := convertedETag(it.etag, req.Format)
-	hs := headers{contentType: []string{req.Format.ContentType()}, etag: []string{etag}, cacheControl: cc}
-	if etagMatch(r.Header["If-None-Match"], etag) {
-		return source, send(w, r, http.StatusOK, hs, nil)
-	}
-	cl := &convertLoader{s: s, src: it, srcFmt: srcFmt, format: req.Format}
-	conv, err := s.cache.Get(r.Context(), convertedKey(it.etag, req.Format), cl)
-	if err != nil {
-		return "error", send(w, r, http.StatusInternalServerError, headers{contentType: hvTextPlain, cacheControl: hvNoStore}, []byte("image conversion failed\n"))
-	}
-	return source, send(w, r, http.StatusOK, hs, conv.body)
+	hs := headers{contentType: []string{it.contentType}, etag: []string{it.etag}, cacheControl: cacheControl(it.maxAge, "")}
+	return source, send(w, r, http.StatusOK, hs, it.body)
 }
 
 func (s *Server) sendUpstreamError(w http.ResponseWriter, r *http.Request, req eveurl.Request, err error) int {

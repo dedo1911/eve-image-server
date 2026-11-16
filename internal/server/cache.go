@@ -23,8 +23,8 @@ import (
 // forever stands in for "never" in otter's expiry and refresh calculators.
 const forever = 100 * 365 * 24 * time.Hour
 
-// item is a cached response: an image derived from the pack or from an
-// upstream answer (resized or re-encoded), or an upstream answer itself.
+// item is a cached response: an image derived from the pack (resized or
+// re-encoded), or an upstream answer in the format the client asked for.
 type item struct {
 	status       int
 	body         []byte
@@ -133,12 +133,13 @@ func derivedKey(nativeKey uint64, size int, f pack.Format) string {
 	return "r" + strconv.FormatUint(nativeKey, 36) + ":" + strconv.Itoa(size) + ":" + f.String()
 }
 
+// upstreamKey names an upstream answer in the format the client asked
+// for: the cache holds only what gets served. Lists have no format.
 func upstreamKey(req eveurl.Request) string {
-	return "u" + req.UpstreamPath()
-}
-
-func convertedKey(sourceETag string, f pack.Format) string {
-	return "c" + sourceETag + ":" + f.String()
+	if req.IsList() {
+		return "u" + req.UpstreamPath()
+	}
+	return "u" + req.UpstreamPath() + "|" + req.Format.String()
 }
 
 func hashETag(prefix string, body []byte) string {
@@ -196,37 +197,9 @@ func (l *derivedLoader) Reload(_ context.Context, _ string, old *item) (*item, e
 	return old, nil
 }
 
-// convertLoader re-encodes an upstream image in another format. The cache
-// key contains the source ETag, so a changed upstream image gets a new
-// entry and the old one ages out.
-type convertLoader struct {
-	s      *Server
-	src    *item
-	srcFmt pack.Format
-	format pack.Format
-}
-
-func (l *convertLoader) Load(ctx context.Context, _ string) (*item, error) {
-	out, err := l.s.transform(ctx, "upstream", l.src.body, l.srcFmt, 0, l.format)
-	if err != nil {
-		l.s.log.Warn("cannot convert upstream image", "format", l.format.String(), "err", err)
-		return nil, err
-	}
-	return &item{
-		status:      200,
-		body:        compact(out),
-		contentType: l.format.ContentType(),
-		etag:        convertedETag(l.src.etag, l.format),
-		derived:     true,
-	}, nil
-}
-
-func (l *convertLoader) Reload(_ context.Context, _ string, old *item) (*item, error) {
-	return old, nil
-}
-
-// upstreamLoader fetches from images.evetech.net. A refresh revalidates
-// with If-None-Match, so an unchanged image costs a 304.
+// upstreamLoader fetches from images.evetech.net and keeps the image in
+// the format the client asked for. A refresh revalidates with
+// If-None-Match, so an unchanged image costs a 304 and no re-encode.
 type upstreamLoader struct {
 	s   *Server
 	req eveurl.Request
@@ -235,17 +208,20 @@ type upstreamLoader struct {
 
 func (l *upstreamLoader) Load(ctx context.Context, _ string) (*item, error) {
 	l.ran.Store(true)
+	// Detached from the client request, like the fetch: everyone waiting
+	// on this key gets the result.
+	ctx = context.WithoutCancel(ctx)
 	start := time.Now()
 	resp, err := l.s.fetch(ctx, l.req, "")
 	if err != nil {
 		return nil, err
 	}
-	it := l.s.newUpstreamItem(resp)
-	l.s.logFallback(l.req, it, time.Since(start))
-	return it, nil
+	l.s.logFallback(l.req, resp.Status, time.Since(start))
+	return l.s.newUpstreamItem(ctx, l.req, resp), nil
 }
 
 func (l *upstreamLoader) Reload(ctx context.Context, _ string, old *item) (*item, error) {
+	ctx = context.WithoutCancel(ctx)
 	resp, err := l.s.fetch(ctx, l.req, old.upstreamETag)
 	if err != nil {
 		return nil, err
@@ -258,7 +234,7 @@ func (l *upstreamLoader) Reload(ctx context.Context, _ string, old *item) (*item
 		}
 		return &n, nil
 	}
-	return l.s.newUpstreamItem(resp), nil
+	return l.s.newUpstreamItem(ctx, l.req, resp), nil
 }
 
 // fetch calls upstream detached from the client request: a client that
@@ -286,7 +262,15 @@ func (s *Server) clampMaxAge(d time.Duration) time.Duration {
 	return max(d, time.Minute)
 }
 
-func (s *Server) newUpstreamItem(resp *upstream.Response) *item {
+// newUpstreamItem turns an upstream answer into a cache item. Upstream
+// has PNG and JPEG only: an image in another format gets re-encoded here,
+// once, and only the result is kept. The ETag stays derived from the bytes
+// upstream sent, so it survives a restart or an eviction.
+//
+// An image that does not decode (upstream sometimes sends truncated JPEGs)
+// is kept as upstream sent it: browsers show what is there, as they would
+// from upstream, instead of an error.
+func (s *Server) newUpstreamItem(ctx context.Context, req eveurl.Request, resp *upstream.Response) *item {
 	it := &item{
 		status:       resp.Status,
 		upstreamETag: resp.ETag,
@@ -294,13 +278,25 @@ func (s *Server) newUpstreamItem(resp *upstream.Response) *item {
 	}
 	switch resp.Status {
 	case 200:
-		it.body = compact(resp.Body)
+		it.body = resp.Body
 		it.contentType = resp.ContentType
 		if it.contentType == "" {
 			it.contentType = "application/octet-stream"
 		}
 		it.etag = hashETag("u", resp.Body)
 		it.maxAge = s.clampMaxAge(resp.MaxAge)
+		if src := imaging.FormatOf(it.contentType); !req.IsList() && src != pack.FormatUnknown && src != req.Format {
+			out, err := s.transform(ctx, "upstream", resp.Body, src, 0, req.Format)
+			if err == nil {
+				it.body = out
+				it.contentType = req.Format.ContentType()
+				it.etag = convertedETag(it.etag, req.Format)
+			} else {
+				s.log.Warn("cannot convert upstream image, serving it as upstream sent it",
+					"path", req.UpstreamPath(), "format", req.Format.String(), "err", err)
+			}
+		}
+		it.body = compact(it.body)
 	case 400:
 		it.body = compact(resp.Body)
 		it.contentType = textPlain
@@ -312,20 +308,20 @@ func (s *Server) newUpstreamItem(resp *upstream.Response) *item {
 // upstream has and the pack does not is a gap in the dataset: that is a
 // warning. Player characters, corporations and alliances are expected to
 // come from upstream.
-func (s *Server) logFallback(req eveurl.Request, it *item, took time.Duration) {
+func (s *Server) logFallback(req eveurl.Request, status int, took time.Duration) {
 	variation := req.Variation.String()
 	if req.IsList() {
 		variation = "list"
 	}
-	if it.status == 200 && req.Category == eveurl.Types && req.Tenant == eveurl.Tranquility {
+	if status == 200 && req.Category == eveurl.Types && req.Tenant == eveurl.Tranquility {
 		s.m.packMissing.WithLabelValues(variation).Inc()
 		s.log.Warn("type image missing from pack, served from upstream",
 			"type_id", req.ID, "variation", variation, "size", req.Size,
-			"status", it.status, "upstream_ms", took.Milliseconds())
+			"status", status, "upstream_ms", took.Milliseconds())
 		return
 	}
 	s.log.Debug("fetched from upstream",
 		"category", req.Category.String(), "id", req.ID, "variation", variation,
 		"size", req.Size, "tenant", req.Tenant.String(),
-		"status", it.status, "upstream_ms", took.Milliseconds())
+		"status", status, "upstream_ms", took.Milliseconds())
 }

@@ -113,6 +113,10 @@ func (f *fakeUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "max-age=7200")
 		w.WriteHeader(http.StatusBadRequest)
 		w.Write([]byte("bad category or variation"))
+	case "/characters/90000001/portrait":
+		w.Header().Set("Cache-Control", "max-age=3600")
+		w.Header().Set("Content-Type", "image/jpeg")
+		w.Write(f.jpeg[:len(f.jpeg)/2])
 	case "/types/66666/icon":
 		time.Sleep(400 * time.Millisecond)
 		w.Write(f.png)
@@ -461,23 +465,29 @@ func TestMissingTypeWarnsOnce(t *testing.T) {
 	if n := e.warnings("type image missing from pack"); n != 1 {
 		t.Fatalf("%d warnings, want 1", n)
 	}
-	// Default format converts the upstream PNG to WebP, still one fetch.
-	r := e.do("GET", "/types/99999/icon")
-	expect(t, r, 200, "image/webp")
-	if f, n := dims(t, body(t, r)); f != pack.FormatWEBP || n != 64 {
-		t.Fatalf("got %v %d", f, n)
-	}
-	if e.up.count("/types/99999/icon") != 1 || e.warnings("type image missing from pack") != 1 {
-		t.Fatal("format change must reuse the cached upstream answer")
-	}
 	if got := testutil.ToFloat64(e.srv.m.packMissing.WithLabelValues("icon")); got != 1 {
 		t.Fatalf("pack_missing = %v", got)
 	}
+	// The cache keeps one format per entry: the default WebP is a new
+	// entry, fetched and re-encoded once.
+	for range 3 {
+		r := e.do("GET", "/types/99999/icon")
+		expect(t, r, 200, "image/webp")
+		if f, n := dims(t, body(t, r)); f != pack.FormatWEBP || n != 64 {
+			t.Fatalf("got %v %d", f, n)
+		}
+	}
+	if n := e.up.count("/types/99999/icon"); n != 2 {
+		t.Fatalf("upstream called %d times, want 2", n)
+	}
+	if n := e.transforms("upstream"); n != 1 {
+		t.Fatalf("%d conversions, want 1", n)
+	}
 
 	// Listed in the pack but its image is missing: upstream, with a warning.
-	r = e.do("GET", "/types/11568/bpc")
+	r := e.do("GET", "/types/11568/bpc")
 	expect(t, r, 200, "image/webp")
-	if e.warnings("type image missing from pack") != 2 {
+	if e.warnings("type image missing from pack") != 3 {
 		t.Fatal("no warning for a listed variation missing from the pack")
 	}
 }
@@ -499,8 +509,10 @@ func TestEntityFallback(t *testing.T) {
 		t.Fatalf("revalidation %d", r2.StatusCode)
 	}
 	e.do("GET", "/characters/91072482/portrait")
-	if e.up.count("/characters/91072482/portrait") != 1 {
-		t.Fatal("expected one upstream fetch")
+	e.do("GET", "/characters/91072482/portrait?format=jpeg")
+	// One fetch per format: the cache keeps only what it serves.
+	if n := e.up.count("/characters/91072482/portrait"); n != 2 {
+		t.Fatalf("%d upstream fetches, want 2", n)
 	}
 	if e.transforms("upstream") != 1 {
 		t.Fatalf("%d conversions, want 1", e.transforms("upstream"))
@@ -516,6 +528,31 @@ func TestEntityFallback(t *testing.T) {
 	}
 	if last := e.up.uris[len(e.up.uris)-1]; last != "/characters/91072482/portrait?size=64" {
 		t.Fatalf("upstream got %s", last)
+	}
+}
+
+// Upstream sometimes sends a truncated JPEG with a 200. It cannot be
+// re-encoded: serve it as upstream did, and keep it like any other answer.
+func TestTruncatedUpstreamImage(t *testing.T) {
+	e := newEnv(t)
+	for range 3 {
+		r := e.do("GET", "/characters/90000001/portrait")
+		expect(t, r, 200, "image/jpeg")
+		if !bytes.Equal(body(t, r), e.up.jpeg[:len(e.up.jpeg)/2]) {
+			t.Fatal("want the bytes upstream sent")
+		}
+		if r.Header.Get("ETag") == "" || r.Header.Get("Cache-Control") != "public, max-age=3600" {
+			t.Fatalf("headers %v", r.Header)
+		}
+	}
+	if n := e.up.count("/characters/90000001/portrait"); n != 1 {
+		t.Fatalf("%d upstream fetches, want 1", n)
+	}
+	if n := e.transforms("upstream"); n != 1 {
+		t.Fatalf("%d conversion attempts, want 1", n)
+	}
+	if n := e.warnings("cannot convert upstream image"); n != 1 {
+		t.Fatalf("%d warnings, want 1", n)
 	}
 }
 
@@ -551,16 +588,14 @@ func TestUpstreamErrors(t *testing.T) {
 
 func TestStaleWhenUpstreamFails(t *testing.T) {
 	e := newEnv(t)
-	r := e.do("GET", "/types/55555/icon?format=png")
-	if r.StatusCode != 200 {
-		t.Fatal(r.StatusCode)
-	}
+	r := e.do("GET", "/types/55555/icon")
+	expect(t, r, 200, "image/webp")
 	first := body(t, r)
 	e.up.fail.Store(true)
 	time.Sleep(100 * time.Millisecond) // past the 50ms max-age
 	for range 3 {
-		r = e.do("GET", "/types/55555/icon?format=png")
-		if r.StatusCode != 200 || !bytes.Equal(body(t, r), first) {
+		r = e.do("GET", "/types/55555/icon")
+		if r.StatusCode != 200 || r.Header.Get("Content-Type") != "image/webp" || !bytes.Equal(body(t, r), first) {
 			t.Fatalf("stale copy not served: %d", r.StatusCode)
 		}
 		time.Sleep(20 * time.Millisecond)

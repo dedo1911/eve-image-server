@@ -56,6 +56,10 @@ memory:
 
 - the cache is bounded in bytes (`CACHE_MAX_BYTES`) and evicts by
   frequency and recency;
+- an image is re-encoded once, when it arrives, and the cache keeps only
+  the format the client asked for; an image that does not decode
+  (upstream sometimes sends truncated JPEGs) is kept and served as
+  upstream sent it;
 - an answer stays fresh for upstream's `max-age` (one hour), then the next
   request triggers a background refresh with `If-None-Match` while the
   cached copy is served;
@@ -65,7 +69,7 @@ memory:
 - 404s are cached for `NEGATIVE_TTL`.
 
 A type image that upstream has and the pack does not is a gap in the
-dataset. It is logged once, when it enters the cache, as
+dataset. It is logged once per format, when it enters the cache, as
 `WARN type image missing from pack, served from upstream` with the type
 id, and counted in `eveimg_pack_missing_total`. Player characters,
 corporations and alliances come from upstream by design and are logged
