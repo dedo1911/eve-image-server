@@ -11,6 +11,7 @@ import (
 
 type metrics struct {
 	requests          *prometheus.CounterVec
+	imageRequests     *prometheus.CounterVec
 	requestDuration   *prometheus.HistogramVec
 	upstreamRequests  *prometheus.CounterVec
 	upstreamDuration  prometheus.Histogram
@@ -24,6 +25,10 @@ func newMetrics(reg prometheus.Registerer) *metrics {
 			Name: "eveimg_requests_total",
 			Help: "Image requests by category, source (pack, derived, upstream, cached, stale, invalid, error) and status code.",
 		}, []string{"category", "source", "code"}),
+		imageRequests: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "eveimg_image_requests_total",
+			Help: "Valid image requests by category, variation, requested size (original when the request has none) and output format. Variation lists are not counted.",
+		}, []string{"category", "variation", "size", "format"}),
 		requestDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
 			Name:    "eveimg_request_duration_seconds",
 			Help:    "Time to serve a request, by source.",
@@ -48,7 +53,7 @@ func newMetrics(reg prometheus.Registerer) *metrics {
 			Help: "Type images that upstream has and the pack does not, counted when first loaded into the cache.",
 		}, []string{"variation"}),
 	}
-	reg.MustRegister(m.requests, m.requestDuration, m.upstreamRequests, m.upstreamDuration, m.transformDuration, m.packMissing)
+	reg.MustRegister(m.requests, m.imageRequests, m.requestDuration, m.upstreamRequests, m.upstreamDuration, m.transformDuration, m.packMissing)
 	return m
 }
 
@@ -120,4 +125,13 @@ func statusLabel(code int) string {
 		return "504"
 	}
 	return strconv.Itoa(code)
+}
+
+// sizeLabel names a requested size: "original" when the request has none.
+// Parse admits only the sizes upstream does, so the label stays bounded.
+func sizeLabel(size int) string {
+	if size == 0 {
+		return "original"
+	}
+	return strconv.Itoa(size)
 }

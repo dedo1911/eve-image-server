@@ -633,3 +633,33 @@ func TestMethods(t *testing.T) {
 	r = e.do("GET", "/")
 	expect(t, r, 200, "text/plain; charset=utf-8")
 }
+
+func TestImageRequestMetrics(t *testing.T) {
+	e := newEnv(t)
+	for _, u := range []string{
+		"/types/34/icon",
+		"/types/34/icon?size=64",
+		"/types/34/icon/?size=64",
+		"/types/34/icon?size=32&format=png",
+		"/types/22456/render?format=jpeg",
+		"/types/22456",              // variation list
+		"/types/34/icon?size=33",    // invalid size
+		"/types/34/icon?format=gif", // invalid format
+	} {
+		e.do("GET", u)
+	}
+	want := map[[4]string]float64{
+		{"types", "icon", "original", "webp"}:   1,
+		{"types", "icon", "64", "webp"}:         2,
+		{"types", "icon", "32", "png"}:          1,
+		{"types", "render", "original", "jpeg"}: 1,
+	}
+	if n := testutil.CollectAndCount(e.srv.m.imageRequests); n != len(want) {
+		t.Fatalf("%d series, want %d: lists and invalid requests must not count", n, len(want))
+	}
+	for l, v := range want {
+		if got := testutil.ToFloat64(e.srv.m.imageRequests.WithLabelValues(l[:]...)); got != v {
+			t.Errorf("%v = %v, want %v", l, got, v)
+		}
+	}
+}

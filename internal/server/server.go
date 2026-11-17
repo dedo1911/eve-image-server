@@ -168,6 +168,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		category = req.Category.String()
+		if !req.IsList() {
+			s.m.imageRequests.WithLabelValues(category, req.Variation.String(), sizeLabel(req.Size), req.Format.String()).Inc()
+		}
 		source, code = s.serve(w, r, req)
 	case http.MethodOptions:
 		source = "preflight"

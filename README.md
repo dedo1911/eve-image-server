@@ -269,6 +269,9 @@ On `ADMIN_ADDR/metrics`, besides the Go and process collectors:
 - `eveimg_requests_total{category,source,code}`, where source is `pack`,
   `derived` (resized or re-encoded from the pack), `upstream` (fetched for
   this request), `cached`, `stale`, `invalid` or `error`
+- `eveimg_image_requests_total{category,variation,size,format}`: the images
+  clients ask for, by requested size (`original` when there is no `size`)
+  and output format. Variation lists and invalid requests are not counted.
 - `eveimg_request_duration_seconds{source}`
 - `eveimg_upstream_requests_total{result}` and
   `eveimg_upstream_request_duration_seconds`
