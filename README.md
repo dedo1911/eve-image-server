@@ -84,8 +84,8 @@ cache and the dataset stay local.
 ```sh
 task mirror:check      # SDE build in data/ vs the latest CCP published
 task mirror            # build or refresh data/ (incremental after the first run)
-task                   # build linux/amd64, push :latest and :<commit>-<pack>
-task TAG=v1.2.0        # same, with another tag instead of <commit>-<pack>
+task                   # build linux/amd64, push :latest and :<commit>-<pack>-sde<build>
+task TAG=v1.2.0        # same, with another tag instead of the default one
 task build             # build only, no push
 task test              # vet + unit tests with the race detector
 task mirror:sample     # small pack in data-sample/ for development
@@ -112,13 +112,18 @@ system libwebp when one is installed, and output would then depend on
 its version; the Taskfile and the Dockerfile always set the tag, and
 `eve-mirror` refuses to run without it.
 
-The default tag is the first 12 characters of the commit SHA and of the
-pack's sha256 (from `data/manifest.json`), for example
-`97bb088638cd-6d93100cda8e`. Both are needed: the pack is not in git, so a
-`task mirror` changes the image without a new commit, and a tag must
-never point at two different images. With the default tag, `task` refuses
-to build when `cmd/`, `internal/`, the Go module files or the Dockerfile
-have uncommitted changes.
+The default tag joins the first 12 characters of the commit SHA, the
+first 12 of the pack's sha256 and the SDE build, the last two read from
+`data/manifest.json`: for example `5959db463a45-6d93100cda8e-sde3707965`.
+A tag must never point at two images that behave differently. The pack
+is not in git, so a `task mirror` changes the image without a new commit.
+A new SDE often leaves every image as it was: then only the manifest
+changes, and with it the build the server logs and reports in
+`eveimg_pack_info`. A second mirror of the same SDE changes at most the
+timestamp and some upstream ETags in the manifest. The server reads
+neither for what it serves, so the tag stays the same. With the default
+tag, `task` refuses to build when `cmd/`, `internal/`, the Go module files
+or the Dockerfile have uncommitted changes.
 
 The cluster runs the image through Flux: the tag is pinned in
 `clusters/ore/dedo1911/eve-image-server.yaml` of

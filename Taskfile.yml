@@ -4,13 +4,17 @@ version: '3'
 vars:
   IMAGE: '{{.IMAGE | default "git.dedo1911.xyz/vip/eve-image-server"}}'
   # The kube repo pins images to immutable tags, so the default tag names
-  # both inputs of the image: the commit and the pack. The pack is not in
-  # git, and a "task mirror" changes the image without a new commit.
+  # the inputs of the image: the commit, the pack and the SDE build in the
+  # manifest. Pack and manifest are not in git, so a "task mirror" changes
+  # the image without a new commit. A new SDE that leaves every image as it
+  # was still changes the manifest, and with it the build the server reports.
   GIT_SHA:
     sh: git rev-parse --short=12 HEAD 2>/dev/null || echo nogit
   PACK_SHA:
     sh: jq -r '.pack_sha256[:12] // "nopack"' data/manifest.json 2>/dev/null || echo nopack
-  DEFAULT_TAG: '{{.GIT_SHA}}-{{.PACK_SHA}}'
+  SDE_BUILD:
+    sh: jq -r '.sde_build // "none"' data/manifest.json 2>/dev/null || echo none
+  DEFAULT_TAG: '{{.GIT_SHA}}-{{.PACK_SHA}}-sde{{.SDE_BUILD}}'
   TAG: '{{.TAG | default .DEFAULT_TAG}}'
   # Container engine: set ENGINE=podman (or docker) in the environment to
   # choose; otherwise docker if present, else podman.
@@ -40,7 +44,7 @@ env:
 
 tasks:
   default:
-    desc: Build the linux/amd64 image and push :latest and :<commit>-<pack> (override the tag with TAG=...)
+    desc: Build the linux/amd64 image and push :latest and :<commit>-<pack>-sde<build> (override the tag with TAG=...)
     silent: true
     preconditions:
       # The default tag claims "this commit": the build inputs must match it.
