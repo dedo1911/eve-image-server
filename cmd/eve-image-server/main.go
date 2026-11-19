@@ -104,9 +104,10 @@ func run() error {
 	if *manifestPath == "" {
 		*manifestPath = filepath.Join(filepath.Dir(*packPath), "manifest.json")
 	}
-	sdeBuild, generated := "unknown", ""
+	sdeBuild, sdeRelease, generated := "unknown", "", ""
 	if m, err := manifest.Load(*manifestPath); err == nil {
 		sdeBuild = strconv.FormatInt(m.SDEBuild, 10)
+		sdeRelease = m.SDERelease
 		generated = m.GeneratedAt.Format(time.RFC3339)
 	} else {
 		log.Warn("no pack manifest", "path", *manifestPath, "err", err)
@@ -146,7 +147,7 @@ func run() error {
 
 	log.Info("pack loaded",
 		"path", *packPath, "entries", p.Len(), "bytes", p.FileSize(),
-		"sde_build", sdeBuild, "generated_at", generated,
+		"sde_release", sdeRelease, "sde_build", sdeBuild, "generated_at", generated,
 		"took_ms", time.Since(start).Milliseconds(), "version", version)
 
 	var ready atomic.Bool

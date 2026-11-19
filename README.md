@@ -45,11 +45,12 @@ current browser and Discord decode WebP. A client that saves files as
 `data/images.pack` is built by `eve-mirror` from the live service, not
 from the deprecated Image Export Collection (frozen in March 2023,
 without separate bp/bpc/relic images). The mirror reads every type id
-from CCP's SDE (`types.jsonl`), asks upstream which variations each type
-has, and downloads them at original size. It also takes the NPC
-corporation and faction logos, which never change, and the id 1 default
-logos and portrait. Each image is stored as upstream sends it, plus a
-WebP copy encoded offline. The JSON variation lists are stored too.
+from the `types` table of CCP's SDE API (`sde.evetech.net`), asks
+upstream which variations each type has, and downloads them at original
+size. It also takes the NPC corporation and faction logos, which never
+change, and the id 1 default logos and portrait. Each image is stored as
+upstream sends it, plus a WebP copy encoded offline. The JSON variation
+lists are stored too.
 
 Everything else is fetched from upstream on first request and kept in
 memory:
@@ -82,9 +83,9 @@ machine and push to `git.dedo1911.xyz/vip/eve-image-server`, so the build
 cache and the dataset stay local.
 
 ```sh
-task mirror:check      # SDE build in data/ vs the latest CCP published
+task mirror:check      # SDE release in data/ vs the latest on sde.evetech.net
 task mirror            # build or refresh data/ (incremental after the first run)
-task                   # build linux/amd64, push :latest and :<commit>-<pack>-sde<build>
+task                   # build linux/amd64, push :latest and :<commit>-<pack>-sde<release>
 task TAG=v1.2.0        # same, with another tag instead of the default one
 task build             # build only, no push
 task test              # vet + unit tests with the race detector
@@ -113,14 +114,17 @@ its version; the Taskfile and the Dockerfile always set the tag, and
 `eve-mirror` refuses to run without it.
 
 The default tag joins the first 12 characters of the commit SHA, the
-first 12 of the pack's sha256 and the SDE build, the last two read from
-`data/manifest.json`: for example `5959db463a45-6d93100cda8e-sde3707965`.
-A tag must never point at two images that behave differently. The pack
-is not in git, so a `task mirror` changes the image without a new commit.
-A new SDE often leaves every image as it was: then only the manifest
-changes, and with it the build the server logs and reports in
-`eveimg_pack_info`. A second mirror of the same SDE changes at most the
-timestamp and some upstream ETags in the manifest. The server reads
+first 12 of the pack's sha256 and the SDE release, the last two read from
+`data/manifest.json`: for example
+`548865f53460-8283135672d6-sde20261118T112246Z`. A tag must never point
+at two images that behave differently. The pack is not in git, so a
+`task mirror` changes the image without a new commit. A new SDE often
+leaves every image as it was: then only the manifest changes, and with it
+the build the server logs and reports in `eveimg_pack_info`. The tag uses
+the release and not the build number because several releases can share
+a build; a manifest from the old zip export has only the build, and the
+tag falls back to it. A second mirror of the same release changes at most
+the timestamp and some upstream ETags in the manifest. The server reads
 neither for what it serves, so the tag stays the same. With the default
 tag, `task` refuses to build when `cmd/`, `internal/`, the Go module files
 or the Dockerfile have uncommitted changes.
@@ -297,7 +301,7 @@ internal/server        handler, cache, upstream fallback, metrics
 internal/imaging       resize and encode (PNG, JPEG, WebP)
 internal/upstream      HTTP client with bounded concurrency and retries
 internal/mirror        the mirror itself
-internal/sde           reads ids from the SDE JSONL zip
+internal/sde           reads ids from the SDE API
 internal/manifest      build record kept next to the pack
 scripts/compare.sh     local vs upstream comparison
 ```

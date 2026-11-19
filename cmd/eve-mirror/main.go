@@ -1,5 +1,5 @@
 // Command eve-mirror builds the image pack the server embeds: it reads
-// the type ids from CCP's SDE, downloads every type image and the static
+// the type ids from CCP's SDE API (sde.evetech.net), downloads every type image and the static
 // NPC logos from images.evetech.net, encodes a WebP copy of each and
 // writes images.pack plus manifest.json.
 //
@@ -45,8 +45,8 @@ func run() error {
 	var (
 		out         = flag.String("out", "data", "output directory")
 		prev        = flag.String("prev", "", "directory of a previous run to revalidate against (may equal -out)")
-		sdePath     = flag.String("sde", "", "local SDE JSONL zip; default downloads it")
-		sdeBuild    = flag.Int64("sde-build", 0, "SDE build to download, 0 = latest")
+		sdeURL      = flag.String("sde-url", sde.DefaultBaseURL, "SDE API releases of the tenant")
+		sdeRelease  = flag.String("sde-release", "", "SDE release to read, such as 20261118T112246Z; default the latest (the API keeps only the current and the previous one)")
 		types       = flag.String("types", "", "comma separated type ids instead of the SDE (for samples)")
 		corps       = flag.String("corporations", "", "comma separated corporation ids instead of the SDE NPC corporations and factions")
 		upstreamURL = flag.String("upstream", upstream.DefaultBaseURL, "upstream image server")
@@ -57,7 +57,7 @@ func run() error {
 		maxFail     = flag.Float64("max-failures", 0.01, "abort if more than this fraction of requests fail")
 		maxShrink   = flag.Float64("max-shrink", 0.05, "abort if the pack loses more than this fraction of entries")
 		force       = flag.Bool("force", false, "write the pack even if it shrinks")
-		check       = flag.Bool("check", false, "only compare the SDE build of -out with the latest one")
+		check       = flag.Bool("check", false, "only compare the SDE release of -out with the latest one")
 		allowSysLib = flag.Bool("allow-system-libwebp", false, "allow the system libwebp (output then depends on its version)")
 		verbose     = flag.Bool("v", false, "debug logging")
 	)
@@ -72,10 +72,14 @@ func run() error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	hc := &http.Client{Timeout: 10 * time.Minute}
+	sc := &sde.Client{
+		HTTP:      &http.Client{Timeout: 10 * time.Minute},
+		UserAgent: *userAgent,
+		BaseURL:   *sdeURL,
+	}
 
 	if *check {
-		return checkBuild(ctx, hc, *userAgent, *out)
+		return checkRelease(ctx, sc, *out)
 	}
 	if imaging.WebPSystemLibrary() && !*allowSysLib {
 		return errors.New("the WebP encoder is using the system libwebp: build with -tags nodynamic (task mirror does) or pass -allow-system-libwebp")
@@ -92,7 +96,7 @@ func run() error {
 
 	var info sde.Info
 	if len(typeIDs) == 0 && len(corpIDs) == 0 {
-		info, typeIDs, corpIDs, err = readSDE(ctx, hc, *userAgent, *sdePath, *sdeBuild)
+		info, typeIDs, corpIDs, err = readSDE(ctx, sc, *sdeRelease)
 		if err != nil {
 			return err
 		}
@@ -102,7 +106,7 @@ func run() error {
 
 	opts := imaging.Options{WebPQuality: *quality, WebPMethod: *method}
 	log.Info("starting mirror", "types", len(typeIDs), "corporations", len(corpIDs),
-		"sde_build", info.BuildNumber, "concurrency", *concurrency, "encoder", mirror.EncoderFingerprint(opts))
+		"sde_release", info.Release, "sde_build", info.BuildNumber, "concurrency", *concurrency, "encoder", mirror.EncoderFingerprint(opts))
 	res, err := mirror.Run(ctx, mirror.Config{
 		Out:  *out,
 		Prev: *prev,
@@ -130,70 +134,54 @@ func run() error {
 	return nil
 }
 
-func readSDE(ctx context.Context, hc *http.Client, ua, path string, build int64) (sde.Info, []int64, []int64, error) {
-	var info sde.Info
-	if path == "" {
-		if build == 0 {
-			latest, err := sde.FetchLatest(ctx, hc, ua)
-			if err != nil {
-				return info, nil, nil, err
-			}
-			build = latest.BuildNumber
-		}
-		dir, err := os.MkdirTemp("", "eve-sde-*")
-		if err != nil {
-			return info, nil, nil, err
-		}
-		defer os.RemoveAll(dir)
-		path = filepath.Join(dir, "sde.zip")
-		slog.Info("downloading SDE", "build", build, "url", sde.ZipURL(build))
-		if err := sde.Download(ctx, hc, ua, sde.ZipURL(build), path); err != nil {
-			return info, nil, nil, err
-		}
-	}
-	a, err := sde.Open(path)
+func readSDE(ctx context.Context, sc *sde.Client, release string) (sde.Info, []int64, []int64, error) {
+	r, err := sc.Release(ctx, release)
 	if err != nil {
-		return info, nil, nil, err
+		return sde.Info{}, nil, nil, err
 	}
-	defer a.Close()
-	if info, err = a.Info(); err != nil {
-		return info, nil, nil, err
-	}
-	types, err := a.Keys("types.jsonl")
+	slog.Info("reading SDE", "release", r.Release, "build", r.BuildNumber, "released", r.ReleaseDate)
+	types, err := sc.IDs(ctx, r, "types")
 	if err != nil {
-		return info, nil, nil, err
+		return r.Info, nil, nil, err
 	}
-	npc, err := a.Keys("npcCorporations.jsonl")
+	npc, err := sc.IDs(ctx, r, "npcCorporations")
 	if err != nil {
-		return info, nil, nil, err
+		return r.Info, nil, nil, err
 	}
-	factions, err := a.Keys("factions.jsonl")
+	factions, err := sc.IDs(ctx, r, "factions")
 	if err != nil {
-		return info, nil, nil, err
+		return r.Info, nil, nil, err
 	}
-	slog.Info("SDE read", "build", info.BuildNumber, "released", info.ReleaseDate,
-		"types", len(types), "npc_corporations", len(npc), "factions", len(factions))
-	return info, types, append(npc, factions...), nil
+	slog.Info("SDE read", "release", r.Release, "types", len(types),
+		"npc_corporations", len(npc), "factions", len(factions))
+	return r.Info, types, append(npc, factions...), nil
 }
 
-func checkBuild(ctx context.Context, hc *http.Client, ua, dir string) error {
-	latest, err := sde.FetchLatest(ctx, hc, ua)
+// checkRelease compares the release of the pack in dir with the latest.
+// Packs mirrored from the old zip export record only a build number.
+func checkRelease(ctx context.Context, sc *sde.Client, dir string) error {
+	latest, err := sc.Release(ctx, "")
 	if err != nil {
 		return err
 	}
 	have := "none"
 	m, err := manifest.Load(filepath.Join(dir, mirror.ManifestFile))
 	if err == nil {
-		have = strconv.FormatInt(m.SDEBuild, 10)
+		have = m.SDERelease
+		if have == "" {
+			have = "unknown release"
+		}
+		have += fmt.Sprintf(" (build %d, generated %s, %d entries, %d MB)",
+			m.SDEBuild, m.GeneratedAt.Format(time.RFC3339), m.Entries, m.PackBytes>>20)
 	}
-	fmt.Printf("pack:   %s", have)
-	if m != nil {
-		fmt.Printf(" (generated %s, %d entries, %d MB)", m.GeneratedAt.Format(time.RFC3339), m.Entries, m.PackBytes>>20)
-	}
-	fmt.Printf("\nlatest: %d (released %s)\n", latest.BuildNumber, latest.ReleaseDate)
-	if m != nil && m.SDEBuild == latest.BuildNumber {
+	fmt.Printf("pack:   %s\n", have)
+	fmt.Printf("latest: %s (build %d, released %s)\n", latest.Release, latest.BuildNumber, latest.ReleaseDate)
+	switch {
+	case m != nil && m.SDERelease == latest.Release:
 		fmt.Println("up to date")
-	} else {
+	case m != nil && m.SDERelease == "" && m.SDEBuild == latest.BuildNumber:
+		fmt.Println("same build, but the manifest names no release: run task mirror to record it")
+	default:
 		fmt.Println("a newer SDE exists: run task mirror")
 	}
 	return nil

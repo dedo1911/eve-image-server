@@ -15,8 +15,12 @@ const Version = 1
 
 // Manifest is the build record of a pack.
 type Manifest struct {
-	Version        int       `json:"version"`
-	SDEBuild       int64     `json:"sde_build"`
+	Version  int   `json:"version"`
+	SDEBuild int64 `json:"sde_build"`
+	// SDERelease names the SDE API release, such as "20261118T112246Z".
+	// Build numbers are not unique, releases are. Empty for packs mirrored
+	// from the old zip export.
+	SDERelease     string    `json:"sde_release,omitempty"`
 	SDEReleaseDate string    `json:"sde_release_date,omitempty"`
 	GeneratedAt    time.Time `json:"generated_at"`
 	Upstream       string    `json:"upstream"`

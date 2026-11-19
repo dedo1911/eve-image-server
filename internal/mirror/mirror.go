@@ -185,6 +185,7 @@ func Run(ctx context.Context, cfg Config) (*Result, error) {
 	m := &manifest.Manifest{
 		Version:        manifest.Version,
 		SDEBuild:       cfg.SDE.BuildNumber,
+		SDERelease:     cfg.SDE.Release,
 		SDEReleaseDate: cfg.SDE.ReleaseDate,
 		GeneratedAt:    time.Now().UTC().Truncate(time.Second),
 		Upstream:       cfg.UpstreamURL,
@@ -517,7 +518,7 @@ func loadPrev(dir, encoder string, log *slog.Logger) (*prevState, error) {
 	if !ps.reuseWebP {
 		log.Info("WebP settings changed, encoding every image again", "previous", m.Encoder, "now", encoder)
 	}
-	log.Info("previous pack loaded", "entries", p.Len(), "sde_build", m.SDEBuild, "generated_at", m.GeneratedAt)
+	log.Info("previous pack loaded", "entries", p.Len(), "sde_release", m.SDERelease, "sde_build", m.SDEBuild, "generated_at", m.GeneratedAt)
 	return ps, nil
 }
 
