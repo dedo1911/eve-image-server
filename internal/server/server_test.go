@@ -632,6 +632,11 @@ func TestMethods(t *testing.T) {
 	}
 	r = e.do("GET", "/")
 	expect(t, r, 200, "text/plain; charset=utf-8")
+	r = e.do("GET", "/healthz")
+	expect(t, r, 200, "text/plain; charset=utf-8")
+	if b := body(t, r); string(b) != "ok\n" || r.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("healthz: %q %v", b, r.Header)
+	}
 }
 
 func TestImageRequestMetrics(t *testing.T) {

@@ -23,7 +23,7 @@ func newMetrics(reg prometheus.Registerer) *metrics {
 	m := &metrics{
 		requests: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "eveimg_requests_total",
-			Help: "Image requests by category, source (pack, derived, upstream, cached, stale, invalid, error) and status code.",
+			Help: "Image requests by category, source (pack, derived, upstream, cached, stale, invalid, error, index, health, preflight) and status code.",
 		}, []string{"category", "source", "code"}),
 		imageRequests: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "eveimg_image_requests_total",

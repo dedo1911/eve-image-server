@@ -188,6 +188,8 @@ and `/data`. Notes for the deployment:
 - Port 8080 serves images, port 9090 health and metrics. Point cloudflared
   at 8080 only.
 - Liveness `GET /healthz`, readiness `GET /readyz`, both on 9090.
+  `GET /healthz` also answers on 8080, uncached, for checks through the
+  Service or the public route.
 - On SIGTERM the pod fails readiness, waits `SHUTDOWN_DELAY`, then drains
   for up to 15s: keep `terminationGracePeriodSeconds` at 25 or more.
 - Memory: the process starts at about 80 MB (the index of 151k entries).

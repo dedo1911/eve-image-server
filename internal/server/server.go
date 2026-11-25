@@ -162,6 +162,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			code = send(w, r, http.StatusOK, headers{contentType: hvTextPlain, cacheControl: s.ccPack}, indexBody)
 			break
 		}
+		// For checks from outside the pod; the kubelet asks ADMIN_ADDR.
+		if r.URL.Path == "/healthz" {
+			source = "health"
+			code = send(w, r, http.StatusOK, headers{contentType: hvTextPlain, cacheControl: hvNoStore}, okBody)
+			break
+		}
 		req, perr := eveurl.Parse(r.URL.Path, r.URL.RawQuery)
 		if perr != nil {
 			code = s.sendParseError(w, r, perr)
@@ -196,10 +202,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+var okBody = []byte("ok\n")
+
 var indexBody = []byte("eve-image-server: a local mirror of https://images.evetech.net\n" +
 	"Usage: /{alliances|corporations|characters|types}/{id}/{variation}" +
 	"?size={32..1024}&format={webp|png|jpeg}&tenant={tranquility|singularity}\n" +
-	"Images are WebP unless format says otherwise.\n")
+	"Images are WebP unless format says otherwise.\n" +
+	"GET /healthz answers ok while the server runs.\n")
 
 func (s *Server) serve(w http.ResponseWriter, r *http.Request, req eveurl.Request) (string, int) {
 	if req.Tenant == eveurl.Tranquility {
