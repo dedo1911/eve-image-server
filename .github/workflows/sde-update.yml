@@ -16,6 +16,11 @@ on:
   schedule:
     - cron: '30 12 * * *'
   workflow_dispatch:
+    inputs:
+      force:
+        description: Build and deploy even when nothing changed (tests the registry and kube credentials)
+        type: boolean
+        default: false
 
 concurrency:
   group: sde-update
@@ -44,6 +49,8 @@ jobs:
 
       - name: Compare the deployed release with the latest
         id: check
+        env:
+          FORCE: ${{ inputs.force || false }}
         run: |
           latest=$(curl -fsSL --retry 5 --retry-all-errors https://sde.evetech.net/tranquility/latest/ | jq -er .release)
           [[ $latest =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || { echo "unexpected release: $latest"; exit 1; }
@@ -51,8 +58,11 @@ jobs:
           [[ $tag =~ ^([0-9a-f]{12})-[0-9a-f]{12}-sde([0-9]{8}T[0-9]{6}Z)$ ]] || { echo "unexpected deployed tag: $tag"; exit 1; }
           commit=${BASH_REMATCH[1]} deployed=${BASH_REMATCH[2]}
           echo "deployed $tag (release $deployed), latest $latest"
-          # Release names are timestamps: only move forward.
-          if [[ ! $latest > $deployed ]]; then
+          # Release names are timestamps: only move forward. A forced run
+          # rebuilds the deployed release.
+          if [ "$FORCE" = true ] && [ "$latest" = "$deployed" ]; then
+            echo "same release, forced rebuild" | tee -a "$GITHUB_STEP_SUMMARY"
+          elif [[ ! $latest > $deployed ]]; then
             echo "up to date" | tee -a "$GITHUB_STEP_SUMMARY"
             echo "update=false" >> "$GITHUB_OUTPUT"
             exit 0
@@ -121,6 +131,13 @@ jobs:
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          if [ "$NEW" = "$OLD" ]; then
+            # A forced run that rebuilt the deployed tag: nothing to commit,
+            # but check that KUBE_TOKEN may push.
+            git push --dry-run origin HEAD:main
+            echo "$IMAGE:$NEW is already deployed; push access to kube checked" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           for i in 1 2 3 4 5; do
             git fetch -q origin main && git reset -q --hard origin/main
             # Someone deployed another tag meanwhile: theirs wins.
