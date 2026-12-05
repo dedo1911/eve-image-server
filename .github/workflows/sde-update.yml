@@ -1,0 +1,134 @@
+# Every day at 12:30 UTC, after CCP publishes the day's SDE (around 11:07),
+# refresh the pack for the latest release, push the image and deploy it by
+# moving the tag in the kube repo. The image is built from the commit that
+# is deployed now, not from main: a new SDE changes the pack and the
+# manifest and nothing else, and code on main that was never released stays
+# unreleased. The pack and manifest of the deployed image are the previous
+# run of the mirror, so it revalidates with If-None-Match instead of
+# downloading 110k images.
+#
+# Secrets:
+#   REGISTRY_USERNAME, REGISTRY_PASSWORD  pull and push git.dedo1911.xyz/vip
+#   KUBE_TOKEN                            contents: write on dedo1911/kube
+name: SDE update
+
+on:
+  schedule:
+    - cron: '30 12 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: sde-update
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: git.dedo1911.xyz/vip/eve-image-server
+  MANIFEST: clusters/ore/dedo1911/eve-image-server.yaml
+  # Never the system libwebp: the pack must come out the same everywhere.
+  GOFLAGS: -tags=nodynamic
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out the kube repo
+        uses: actions/checkout@v4
+        with:
+          repository: dedo1911/kube
+          token: ${{ secrets.KUBE_TOKEN }}
+          path: kube
+
+      - name: Compare the deployed release with the latest
+        id: check
+        run: |
+          latest=$(curl -fsS --retry 5 --retry-all-errors https://sde.evetech.net/tranquility/latest/ | jq -er .release)
+          [[ $latest =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || { echo "unexpected release: $latest"; exit 1; }
+          tag=$(grep -oP "image: \Q$IMAGE\E:\K\S+" "kube/$MANIFEST")
+          [[ $tag =~ ^([0-9a-f]{12})-[0-9a-f]{12}-sde([0-9]{8}T[0-9]{6}Z)$ ]] || { echo "unexpected deployed tag: $tag"; exit 1; }
+          commit=${BASH_REMATCH[1]} deployed=${BASH_REMATCH[2]}
+          echo "deployed $tag (release $deployed), latest $latest"
+          # Release names are timestamps: only move forward.
+          if [[ ! $latest > $deployed ]]; then
+            echo "up to date" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "update=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          { echo "update=true"; echo "latest=$latest"; echo "commit=$commit"; echo "tag=$tag"; } >> "$GITHUB_OUTPUT"
+
+      - name: Check out the deployed commit
+        if: steps.check.outputs.update == 'true'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          path: src
+
+      - name: Switch to the deployed commit
+        if: steps.check.outputs.update == 'true'
+        working-directory: src
+        run: git checkout --detach "$(git rev-parse --verify '${{ steps.check.outputs.commit }}^{commit}')"
+
+      - uses: actions/setup-go@v5
+        if: steps.check.outputs.update == 'true'
+        with:
+          go-version-file: src/go.mod
+          cache-dependency-path: src/go.sum
+
+      - name: Take the previous pack from the deployed image
+        if: steps.check.outputs.update == 'true'
+        working-directory: src
+        env:
+          REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
+          REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
+        run: |
+          echo "$REGISTRY_PASSWORD" | docker login git.dedo1911.xyz -u "$REGISTRY_USERNAME" --password-stdin
+          docker pull -q '${{ env.IMAGE }}:${{ steps.check.outputs.tag }}'
+          id=$(docker create '${{ env.IMAGE }}:${{ steps.check.outputs.tag }}')
+          mkdir -p data
+          docker cp "$id:/data/images.pack" data/images.pack
+          docker cp "$id:/data/manifest.json" data/manifest.json
+          docker rm "$id"
+          docker image rm '${{ env.IMAGE }}:${{ steps.check.outputs.tag }}'
+
+      - name: Refresh the pack
+        if: steps.check.outputs.update == 'true'
+        working-directory: src
+        run: go run ./cmd/eve-mirror -prev data -out data -sde-release '${{ steps.check.outputs.latest }}'
+
+      - name: Build and push the image
+        if: steps.check.outputs.update == 'true'
+        id: image
+        working-directory: src
+        run: |
+          release=$(jq -r .sde_release data/manifest.json)
+          [ "$release" = '${{ steps.check.outputs.latest }}' ] || { echo "manifest says $release"; exit 1; }
+          tag="$(git rev-parse --short=12 HEAD)-$(jq -r '.pack_sha256[:12]' data/manifest.json)-sde$release"
+          docker build --platform linux/amd64 --build-arg VERSION="$tag" -t "$IMAGE:latest" -t "$IMAGE:$tag" .
+          docker push "$IMAGE:$tag"
+          docker push "$IMAGE:latest"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy the new tag
+        if: steps.check.outputs.update == 'true'
+        working-directory: kube
+        env:
+          OLD: ${{ steps.check.outputs.tag }}
+          NEW: ${{ steps.image.outputs.tag }}
+          RELEASE: ${{ steps.check.outputs.latest }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          for i in 1 2 3 4 5; do
+            git fetch -q origin main && git reset -q --hard origin/main
+            # Someone deployed another tag meanwhile: theirs wins.
+            grep -qF "image: $IMAGE:$OLD" "$MANIFEST" || { echo "the deployed tag changed while building, not deploying $NEW"; exit 1; }
+            sed -i "s|image: $IMAGE:$OLD|image: $IMAGE:$NEW|" "$MANIFEST"
+            git commit -qam "eve-image-server: $NEW, SDE $RELEASE"
+            git push -q origin HEAD:main && break
+            [ $i = 5 ] && exit 1
+            sleep $((i * 10))
+          done
+          echo "deployed $IMAGE:$NEW" | tee -a "$GITHUB_STEP_SUMMARY"

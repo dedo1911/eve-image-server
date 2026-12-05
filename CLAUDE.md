@@ -41,7 +41,8 @@ refresh with nothing changed takes 2.5 minutes, all 304s.
 ## Releasing
 
 Images are built on this PC and pushed to
-`git.dedo1911.xyz/vip/eve-image-server`; there is no CI. Deploying is a
+`git.dedo1911.xyz/vip/eve-image-server`; the only CI is the SDE update
+below. Deploying is a
 commit in the kube repo (`~/repo/github/dedo1911/kube`): put the tag `task`
 prints in `clusters/ore/dedo1911/eve-image-server.yaml` and push `main`;
 Flux applies it within seconds.
@@ -59,6 +60,19 @@ Flux applies it within seconds.
 - After an EVE patch: `task mirror:check`, `task mirror`, `task`, then the
   tag in the kube repo. When nothing but the manifest changed, the image
   reuses the pack layer and only the binary is pushed.
+
+### SDE update in GitHub Actions
+
+`.github/workflows/sde-update.yml` runs every day at 12:30 UTC (and by hand
+from the Actions tab). When `sde.evetech.net` has a release newer than the
+one in the deployed tag, it takes `images.pack` and `manifest.json` out of
+the deployed image as the previous run, mirrors the new release on the
+deployed commit (not on main), pushes the image and moves the tag in
+`clusters/ore/dedo1911/eve-image-server.yaml` on `main` of the kube repo.
+The mirror's guards still apply: a failed run deploys nothing. Secrets:
+`REGISTRY_USERNAME`, `REGISTRY_PASSWORD`, `KUBE_TOKEN` (contents write on
+dedo1911/kube). If the tag in the manifest changed while it was building,
+it gives up rather than overwrite it.
 
 ## Layout
 
